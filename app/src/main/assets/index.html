@@ -83,6 +83,7 @@
   .session-dur{ font-family:var(--font-mono); font-size:12px; color:var(--text-muted); flex-shrink:0; }
 
   /* ---------- Tasks ---------- */
+  #taskRepeatSelect{min-width:112px;max-width:130px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 8px;font-size:13px}
   .task-form{ display:flex; gap:6px; margin-bottom:16px; }
   .task-form input[type=text]{ flex:1; min-width:0; }
   input[type=text], select{ background:var(--surface); border:1px solid var(--border); border-radius:7px; padding:9px 10px; font-size:14px; }
@@ -195,7 +196,8 @@
   .auth-hidden{display:none!important}.account-bar{display:flex;align-items:center;gap:8px;justify-content:flex-end;margin:-4px 0 12px;font-size:11px;color:var(--text-muted)}
   .account-bar button{border:1px solid var(--border);background:var(--surface);border-radius:6px;padding:5px 8px;font-size:11px}
 
-</style>
+.task-repeat-label{display:inline-block;margin-left:6px;color:var(--teal);font-size:10px;font-weight:600;white-space:nowrap}
+  </style>
 </head>
 <body>
 
@@ -262,6 +264,12 @@
       <form class="task-form" id="taskForm">
         <input type="text" id="taskTitleInput" placeholder="Add a task…" maxlength="80" required>
         <select id="taskCategorySelect"></select>
+        <select id="taskRepeatSelect" aria-label="Repeat task">
+          <option value="never">Never</option>
+          <option value="daily">Daily</option>
+          <option value="weekdays">Weekdays</option>
+          <option value="weekly">Weekly</option>
+        </select>
         <button type="submit" class="btn">Add</button>
       </form>
       <div id="taskGroups"></div>
@@ -459,10 +467,7 @@
       runningTimer: null,
       dailyLog: {},
       categories: [
-        {id:uid(), name:'Studies', color:'#5FD9C7'},
-        {id:uid(), name:'Amz Avi Channel', color:'#E8A33D'},
-        {id:uid(), name:'Learning', color:'#9B8CFF'},
-        {id:uid(), name:'Personal', color:'#E8615D'}
+        {id:uid(), name:'Studied', color:'#5FD9C7'}
       ],
       tasks: [],
       sessions: [],
@@ -474,6 +479,47 @@
     Object.keys(d).forEach(function(k){ if(!(k in state)) state[k] = d[k]; });
     if(!state.notes || state.notes.length===0) state.notes = d.notes;
     if(!state.activeNoteId || !state.notes.some(function(n){return n.id===state.activeNoteId;})) state.activeNoteId = state.notes[0].id;
+    // Keep a single channel named Studied and migrate all existing channel data into it.
+    var oldCategories = Array.isArray(state.categories) ? state.categories : [];
+    var studied = oldCategories.find(function(c){ return String(c.name||'').toLowerCase()==='studied' || String(c.name||'').toLowerCase()==='studies'; }) || oldCategories[0];
+    var studiedId = studied && studied.id ? studied.id : uid();
+    state.categories = [{id:studiedId, name:'Studied', color:'#5FD9C7'}];
+    state.tasks.forEach(function(t){ t.categoryId=studiedId; if(!t.repeat) t.repeat='never'; });
+    state.sessions.forEach(function(session){ session.categoryId=studiedId; });
+    if(state.runningTimer) state.runningTimer.categoryId=studiedId;
+    Object.keys(state.dailyLog||{}).forEach(function(date){
+      var day=state.dailyLog[date];
+      if(day && day.byCategory){
+        var total=Object.keys(day.byCategory).reduce(function(sum,key){return sum+(Number(day.byCategory[key])||0);},0);
+        day.byCategory={}; day.byCategory[studiedId]=total;
+      }
+      if(day && Array.isArray(day.tasksCompleted)) day.tasksCompleted.forEach(function(item){item.categoryId=studiedId;});
+    });
+    refreshRecurringTasks();
+  }
+  function isRepeatDue(task, dateStr){
+    const date = new Date(dateStr+'T00:00:00');
+    if(task.repeat==='daily') return true;
+    if(task.repeat==='weekdays') return date.getDay()>=1 && date.getDay()<=5;
+    if(task.repeat==='weekly') return date.getDay()===(task.repeatWeekday==null ? new Date(task.createdAt||Date.now()).getDay() : task.repeatWeekday);
+    return false;
+  }
+  function refreshRecurringTasks(){
+    const today = todayStr();
+    state.tasks.forEach(function(t){
+      if(!t.repeat || t.repeat==='never') return;
+      const last = t.lastRepeatDate || today;
+      let dueDate = null;
+      for(let i=0;i<=7;i++){
+        const candidate=addDays(today,-i);
+        if(candidate>last && isRepeatDue(t,candidate)){ dueDate=candidate; break; }
+      }
+      if(dueDate){
+        t.done=false;
+        t.completedDate=null;
+        t.lastRepeatDate=dueDate;
+      }
+    });
   }
   function ensureDayLog(date){
     if(!state.dailyLog[date]) state.dailyLog[date] = {totalSeconds:0, byCategory:{}, tasksCompleted:[], sessionCount:0};
@@ -731,7 +777,7 @@
     const doneClass = t.done ? ' done' : '';
     return '<div class="task-row" data-id="'+t.id+'">'+
       '<button class="task-check'+doneClass+'" data-act="toggle">'+(t.done?'✓':'')+'</button>'+
-      '<span class="task-title'+doneClass+'">'+escapeHtml(t.title)+'</span>'+
+      '<span class="task-title'+doneClass+'">'+escapeHtml(t.title)+(t.repeat && t.repeat!=='never' ? ' <small class="task-repeat-label">↻ '+({daily:'Daily',weekdays:'Weekdays',weekly:'Weekly'}[t.repeat]||'Repeats')+'</small>' : '')+'</span>'+
       '<span class="task-time">'+fmtDuration(t.totalSeconds||0)+'</span>'+
       (t.done ? '' : '<button class="task-play" data-act="play" title="Start timer">▶</button>')+
       '<button class="task-del" data-act="del" title="Delete">×</button>'+
@@ -887,12 +933,8 @@
       b.classList.toggle('active', b.dataset.theme===state.theme);
     });
     const mgr = document.getElementById('categoryManager');
-    mgr.innerHTML = state.categories.map(function(c){
-      return '<div class="category-row" data-id="'+c.id+'">'+
-        '<button class="category-dot-btn" data-act="cycle" style="background:'+c.color+'" title="Change color"></button>'+
-        '<input type="text" value="'+escapeHtml(c.name)+'" data-act="rename" maxlength="30">'+
-        '<button class="category-del" data-act="del" title="Delete">×</button></div>';
-    }).join('');
+    mgr.innerHTML = '<div class="category-row"><span class="category-dot-btn" style="background:#5FD9C7;display:inline-block"></span><strong style="padding:8px 10px">Studied</strong></div>';
+    document.getElementById('categoryForm').style.display = 'none';
   }
 
   /* ---------- rendering: history ---------- */
@@ -959,8 +1001,9 @@
   }
 
   /* ---------- actions ---------- */
-  function addTask(title, categoryId){
-    state.tasks.push({ id:uid(), title:title, categoryId:categoryId, done:false, totalSeconds:0, createdAt:Date.now(), completedDate:null });
+  function addTask(title, categoryId, repeat){
+    const createdAt=Date.now();
+    state.tasks.push({ id:uid(), title:title, categoryId:categoryId, repeat:repeat||'never', repeatWeekday:new Date(createdAt).getDay(), lastRepeatDate:todayStr(), done:false, totalSeconds:0, createdAt:createdAt, completedDate:null });
     saveState();
     renderTasks();
   }
@@ -1168,8 +1211,10 @@
       const title = input.value.trim();
       if(!title) return;
       const categoryId = document.getElementById('taskCategorySelect').value;
-      addTask(title, categoryId);
+      const repeat = document.getElementById('taskRepeatSelect').value;
+      addTask(title, categoryId, repeat);
       input.value = '';
+      document.getElementById('taskRepeatSelect').value = 'never';
       input.focus();
     });
     document.getElementById('taskGroups').addEventListener('click', function(e){
