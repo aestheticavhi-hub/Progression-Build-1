@@ -1,8 +1,16 @@
-compileOptions {
-    sourceCompatibility JavaVersion.VERSION_17
-    targetCompatibility JavaVersion.VERSION_17
+plugins {
+    id 'com.android.application'
 }
 
-kotlinOptions {
-    jvmTarget = '17'
+android {
+    namespace 'com.avi.progress'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.avi.progress'
+        minSdk 23
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
 }
